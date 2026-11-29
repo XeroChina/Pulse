@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: pulse-portable-${{ github.ref }}
@@ -44,7 +44,7 @@ jobs:
           set "VSLANG=1033"
           cmake -S "$repo" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DPULSE_WITH_SELFTEST=OFF -DPULSE_WITH_TEST_HOOKS=OFF -DPULSE_BUILD_PROGRESS_UI_TESTS=OFF -DPULSE_WITH_LUMATEXT=ON -DLUMATEXT_SOURCE_DIR= -DCMAKE_PREFIX_PATH="$sdkRoot" -DPULSE_UPDATE_MANIFEST_URL="" -DPULSE_UPDATE_PUBLIC_KEY_HEX=""
           if errorlevel 1 exit /b 1
-          cmake --build "$build" --parallel 4 --target pulse pulse_launcher pulse_dialog_auto pulse_dialog_auto_control pulse_dialog_launcher pulse_file_dialog_ui_proof_runtime pulse_picker_ui_proof
+          cmake --build "$build" --parallel 4 --target pulse pulse_launcher pulse_explorer_bridge pulse_dialog_stub pulse_dialog_core pulse_dialog_broker pulse_dialog_overlay pulse_dialog_auto pulse_dialog_auto_control pulse_dialog_launcher pulse_file_dialog_ui_proof_runtime pulse_picker_ui_proof pulse_dialog_admin_auto pulse_file_dialog_auto_entry_runtime
           exit /b %errorlevel%
           "@ | Set-Content -LiteralPath $batch -Encoding ascii
           & $batch
@@ -57,9 +57,30 @@ jobs:
           $version = (Get-Content (Join-Path $repo 'version.txt') -Raw).Trim()
           & python (Join-Path $repo 'tools/pack_portable/pack_portable.py') --root $repo --build $build --version $version --out (Join-Path $repo "dist/Pulse-Portable-$version-x64.zip")
           if ($LASTEXITCODE -ne 0) { throw 'Portable packaging failed' }
+          "PULSE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - uses: actions/upload-artifact@v4
         with:
           name: Pulse-Portable-x64
           path: dist/Pulse-Portable-*-x64.zip
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:PULSE_VERSION
+          $tag = "v$version-portable"
+          $zip = "dist/Pulse-Portable-$version-x64.zip"
+          if (-not (Test-Path $zip)) { throw "Missing portable archive: $zip" }
+          $exists = $true
+          & gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) { $exists = $false }
+          if ($exists) {
+            & gh release upload $tag $zip --clobber
+          } else {
+            & gh release create $tag $zip --title "Pulse $version Portable" --notes "Portable build based on Pulse $version (Program/ + Data/ layout, auto-update disabled, system/external/network drives excluded by default, startup auto-install index service)."
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publish failed' }

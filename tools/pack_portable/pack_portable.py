@@ -61,9 +61,11 @@ def main() -> int:
         shutil.copy2(installed / "pulse.exe", portable_root / "pulse.exe")
         # Portable activation marker file
         (portable_root / "portable").write_bytes(b"")
-        # Runtime bundle inside Program/
-        shutil.move(str(installed / "dialog-current.json"), str(program_dir / "dialog-current.json"))
-        shutil.move(str(installed / "DialogBridge"), str(program_dir / "DialogBridge"))
+        # Runtime bundle inside Program/ (DialogBridge, AppRuntime, pointers, etc.)
+        for entry in sorted(installed.iterdir()):
+            if entry.name.lower() == "pulse.exe":
+                continue
+            shutil.move(str(entry), str(program_dir / entry.name))
 
         file_count = 0
         with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:

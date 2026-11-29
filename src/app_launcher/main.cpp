@@ -1,6 +1,7 @@
 #include "../app/win_e_fast_entry.h"
 #include "../app/single_instance_coordinator.h"
 #include "../common/dialog_bundle.h"
+#include "../common/mcp_update_gate.h"
 #include "../common/app_identity.h"
 #include "../common/portable_paths.h"
 #include "../common/runtime_log.h"
@@ -13,7 +14,8 @@
 #include <vector>
 
 namespace {
-int LaunchFailed(DWORD error, const std::wstring& shell_target, uint64_t phase) {
+int LaunchFailed(DWORD error, const std::wstring& shell_target, uint64_t phase,
+                 pulse::dialog_bundle::ResolveStage bundle_stage = pulse::dialog_bundle::ResolveStage::None) {
     const DWORD native_error = shell_target.empty() ? ERROR_NOT_SUPPORTED : pulse::shell_open_entry::OpenNative(shell_target);
     std::wstring log_root = pulse::portable_paths::PortableDataDir();
     if (log_root.empty()) {
@@ -26,6 +28,7 @@ int LaunchFailed(DWORD error, const std::wstring& shell_target, uint64_t phase) 
     if (!log_root.empty()) {
         pulse::diagnostics::runtime::Initialize(log_root, "launcher");
         pulse::diagnostics::runtime::Event("shell_entry_launch_failed", {{"phase", phase}, {"error", error},
+            {"bundle_stage", static_cast<uint64_t>(bundle_stage)},
             {"native_attempted", shell_target.empty() ? 0u : 1u}, {"native_error", native_error}},
             pulse::diagnostics::runtime::Level::Error);
         pulse::diagnostics::runtime::Shutdown();
@@ -45,6 +48,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int show) {
     }
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW((L"pulse.exe " + tail).c_str(), &argc);
+    const bool mcp = argv && argc == 2 && wcscmp(argv[1], L"--mcp-stdio") == 0;
     const auto shell_target = pulse::shell_open_entry::Parse(argc, argv);
     for (int i = 1; argv && i < argc; ++i)
         if (wcscmp(argv[i], L"--ai") == 0 || wcscmp(argv[i], L"--mcp") == 0 || wcscmp(argv[i], L"--mcp-stdio") == 0 ||
@@ -75,16 +79,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int show) {
         if (result.starts_with(LR"(\\?\)")) result.erase(0, 4);
         return result;
     };
+    if (mcp && pulse::mcp_update::IsGated(pulse::mcp_update::GatePath(root_path.wstring()))) {
+        const auto err = GetStdHandle(STD_ERROR_HANDLE);
+        if (err && err != INVALID_HANDLE_VALUE) {
+            const std::string message = std::string(pulse::mcp_update::kRetryMessage) + '\n';
+            DWORD written = 0;
+            WriteFile(err, message.data(), static_cast<DWORD>(message.size()), &written, nullptr);
+        }
+        return static_cast<int>(pulse::mcp_update::kRetryAfterUpdate);
+    }
     std::wstring host_exe;
+    pulse::dialog_bundle::ResolveStage bundle_stage{};
     DWORD error = ERROR_FILE_NOT_FOUND;
     const auto program_dir = root_path / L"Program";
     const DWORD program_attrs = GetFileAttributesW(program_dir.c_str());
     if (program_attrs != INVALID_FILE_ATTRIBUTES && (program_attrs & FILE_ATTRIBUTE_DIRECTORY)) {
         const std::wstring program_root = canonical_dir(program_dir);
-        error = pulse::dialog_bundle::ResolveInstalledBundle(program_root, lease);
-        for (DWORD delay = 10; error == ERROR_FILE_NOT_FOUND && delay <= 160; delay *= 2) {
+        error = pulse::dialog_bundle::ResolveStartupBundle(program_root, lease, &bundle_stage);
+        for (DWORD delay = 10; error == ERROR_FILE_NOT_FOUND &&
+             bundle_stage == pulse::dialog_bundle::ResolveStage::PointerOpen && delay <= 160; delay *= 2) {
             Sleep(delay);
-            error = pulse::dialog_bundle::ResolveInstalledBundle(program_root, lease);
+            error = pulse::dialog_bundle::ResolveStartupBundle(program_root, lease, &bundle_stage);
         }
         if (!error) {
             host_exe = lease.Host();
@@ -99,16 +114,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int show) {
     }
     if (host_exe.empty()) {
         const std::wstring root = canonical_dir(root_path);
-        error = pulse::dialog_bundle::ResolveInstalledBundle(root, lease);
+        error = pulse::dialog_bundle::ResolveStartupBundle(root, lease, &bundle_stage);
         // The setup pointer transaction can briefly have no current file. Never
         // fall back to another executable or retry an invalid manifest/pointer.
-        for (DWORD delay = 10; error == ERROR_FILE_NOT_FOUND && delay <= 160; delay *= 2) {
+        for (DWORD delay = 10; error == ERROR_FILE_NOT_FOUND &&
+             bundle_stage == pulse::dialog_bundle::ResolveStage::PointerOpen && delay <= 160; delay *= 2) {
             Sleep(delay);
-            error = pulse::dialog_bundle::ResolveInstalledBundle(root, lease);
+            error = pulse::dialog_bundle::ResolveStartupBundle(root, lease, &bundle_stage);
         }
         if (!error) host_exe = lease.Host();
     }
-    if (error || host_exe.empty()) return LaunchFailed(error ? error : ERROR_FILE_NOT_FOUND, shell_target, 1);
+    if (error || host_exe.empty()) return LaunchFailed(error ? error : ERROR_FILE_NOT_FOUND, shell_target, 1, bundle_stage);
     // GUI launches release the stable entry promptly. Scripts can explicitly
     // wait; redirected streams and the stdio AI entry always preserve lifetime.
     std::wstring command = L"\"" + host_exe + L"\"";
