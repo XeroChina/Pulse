@@ -44,7 +44,7 @@ jobs:
           set "VSLANG=1033"
           cmake -S "$repo" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DPULSE_WITH_SELFTEST=OFF -DPULSE_WITH_TEST_HOOKS=OFF -DPULSE_BUILD_PROGRESS_UI_TESTS=OFF -DPULSE_WITH_LUMATEXT=ON -DLUMATEXT_SOURCE_DIR= -DCMAKE_PREFIX_PATH="$sdkRoot" -DPULSE_UPDATE_MANIFEST_URL="" -DPULSE_UPDATE_PUBLIC_KEY_HEX=""
           if errorlevel 1 exit /b 1
-          cmake --build "$build" --parallel 4 --target pulse pulse_launcher pulse_explorer_bridge pulse_dialog_stub pulse_dialog_core pulse_dialog_broker pulse_dialog_overlay pulse_dialog_auto pulse_dialog_auto_control pulse_dialog_launcher pulse_file_dialog_ui_proof_runtime pulse_picker_ui_proof pulse_dialog_admin_auto pulse_file_dialog_auto_entry_runtime
+          cmake --build "$build" --parallel 4 --target pulse_package
           exit /b %errorlevel%
           "@ | Set-Content -LiteralPath $batch -Encoding ascii
           & $batch
