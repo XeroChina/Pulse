@@ -173,6 +173,11 @@ set(PULSE_CONTENT_PACK_CHANNEL windows)
 if(PULSE_WIN81_CANDIDATE)
     set(PULSE_CONTENT_PACK_CHANNEL win81)
 endif()
+set(PULSE_PACK_BASE_URL "https://github.com/jimmgreen/pulse/releases/download/v${PULSE_VERSION}/" CACHE STRING
+    "HTTPS base URL (ending with '/') for version-coupled enhancement pack assets")
+if(NOT PULSE_PACK_BASE_URL MATCHES "^https://[^\"]+/$")
+    message(FATAL_ERROR "PULSE_PACK_BASE_URL must be an HTTPS URL ending with '/'")
+endif()
 set(PULSE_PDFIUM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium" CACHE PATH
     "PDFium distribution matching the target architecture")
 file(SHA256 "${PULSE_PDFIUM_ROOT}/bin/pdfium.dll" PULSE_PDFIUM_SHA256)
@@ -1663,7 +1668,7 @@ set(PULSE_CONTENT_PACK_CATALOG "${CMAKE_BINARY_DIR}/generated/content_pack_catal
 add_custom_command(OUTPUT "${PULSE_CONTENT_PACK_CATALOG}"
     COMMAND pulse_pack_catalog --key content --symbol Content --version "${PULSE_VERSION}"
         --channel "${PULSE_CONTENT_PACK_CHANNEL}"
-        --base-url "https://github.com/jimmgreen/pulse/releases/download/v${PULSE_VERSION}/"
+        --base-url "${PULSE_PACK_BASE_URL}"
         --out-dir "${PULSE_CONTENT_PACK_DIR}" --header "${PULSE_CONTENT_PACK_CATALOG}"
         "$<TARGET_FILE:pulse_content>" "$<TARGET_FILE:pulse_document>" ${PULSE_SEARCH_ASSETS}
     DEPENDS pulse_pack_catalog pulse_content pulse_document pulse_search_assets ${PULSE_SEARCH_ASSETS}
@@ -1695,7 +1700,7 @@ set(PULSE_AI_PACK_CATALOG "${CMAKE_BINARY_DIR}/generated/ai_pack_catalog.h")
 add_custom_command(OUTPUT "${PULSE_AI_PACK_CATALOG}"
     COMMAND pulse_pack_catalog --key ai --symbol Ai --version "${PULSE_VERSION}"
         --channel "${PULSE_CONTENT_PACK_CHANNEL}"
-        --base-url "https://github.com/jimmgreen/pulse/releases/download/v${PULSE_VERSION}/"
+        --base-url "${PULSE_PACK_BASE_URL}"
         --out-dir "${PULSE_AI_PACK_DIR}" --header "${PULSE_AI_PACK_CATALOG}"
         "$<TARGET_FILE:pulse_ai>"
     DEPENDS pulse_pack_catalog pulse_ai "$<TARGET_FILE:pulse_ai>"
@@ -2770,7 +2775,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     add_custom_command(OUTPUT "${PULSE_DIALOG_PACK_CATALOG}"
         COMMAND pulse_pack_catalog --key dialog --symbol Dialog --version "${PULSE_VERSION}"
             --channel "${PULSE_CONTENT_PACK_CHANNEL}"
-            --base-url "https://github.com/jimmgreen/pulse/releases/download/v${PULSE_VERSION}/"
+            --base-url "${PULSE_PACK_BASE_URL}"
             --out-dir "${PULSE_DIALOG_PACK_DIR}" --header "${PULSE_DIALOG_PACK_CATALOG}"
             "$<TARGET_FILE:pulse_dialog_stub>"
             "$<TARGET_FILE:pulse_dialog_core>"

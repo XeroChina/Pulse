@@ -35,6 +35,10 @@ jobs:
           $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
           $sdkRoot = & (Join-Path $repo 'scripts/verify_lumatext_sdk.ps1')
           New-Item -ItemType Directory -Path $build -Force | Out-Null
+          $version = (Get-Content (Join-Path $repo 'version.txt') -Raw).Trim()
+          $tag = "v$version-portable"
+          $repoSlug = if ($env:GITHUB_REPOSITORY) { $env:GITHUB_REPOSITORY } else { 'XeroChina/Pulse' }
+          $packBaseUrl = "https://github.com/$repoSlug/releases/download/$tag/"
           $batch = Join-Path $build 'compile-portable.bat'
           @"
           @echo off
@@ -42,7 +46,7 @@ jobs:
           if errorlevel 1 exit /b 1
           chcp 65001 >nul
           set "VSLANG=1033"
-          cmake -S "$repo" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DPULSE_WITH_SELFTEST=OFF -DPULSE_WITH_TEST_HOOKS=OFF -DPULSE_BUILD_PROGRESS_UI_TESTS=OFF -DPULSE_WITH_LUMATEXT=ON -DLUMATEXT_SOURCE_DIR= -DCMAKE_PREFIX_PATH="$sdkRoot" -DPULSE_UPDATE_MANIFEST_URL="" -DPULSE_UPDATE_PUBLIC_KEY_HEX=""
+          cmake -S "$repo" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DPULSE_WITH_SELFTEST=OFF -DPULSE_WITH_TEST_HOOKS=OFF -DPULSE_BUILD_PROGRESS_UI_TESTS=OFF -DPULSE_WITH_LUMATEXT=ON -DLUMATEXT_SOURCE_DIR= -DCMAKE_PREFIX_PATH="$sdkRoot" -DPULSE_UPDATE_MANIFEST_URL="" -DPULSE_UPDATE_PUBLIC_KEY_HEX="" -DPULSE_PACK_BASE_URL="$packBaseUrl"
           if errorlevel 1 exit /b 1
           cmake --build "$build" --parallel 4 --target pulse_package
           exit /b %errorlevel%
@@ -50,11 +54,16 @@ jobs:
           & $batch
           if ($LASTEXITCODE -ne 0) { throw 'Portable compilation failed' }
 
+          foreach ($key in @('content', 'ai', 'dialog', 'git')) {
+            & (Join-Path $repo 'scripts/check_content_pack.ps1') -Key $key -PackDir (Join-Path $build "$key-pack") -BuildDir $build `
+              -ExpectedChannel windows -ExpectedBaseUrl $packBaseUrl -HostPath (Join-Path $build 'pulse.exe') `
+              -StageDir (Join-Path $repo "dist/packs/$key")
+          }
+
           $licenses = Join-Path $build 'licenses/LumaText'
           New-Item -ItemType Directory -Path $licenses -Force | Out-Null
           Copy-Item -Path (Join-Path $sdkRoot 'share/LumaText/licenses/*') -Destination $licenses -Force
 
-          $version = (Get-Content (Join-Path $repo 'version.txt') -Raw).Trim()
           & python (Join-Path $repo 'tools/pack_portable/pack_portable.py') --root $repo --build $build --version $version --out (Join-Path $repo "dist/Pulse-Portable-$version-x64.zip")
           if ($LASTEXITCODE -ne 0) { throw 'Portable packaging failed' }
           "PULSE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -75,12 +84,35 @@ jobs:
           $tag = "v$version-portable"
           $zip = "dist/Pulse-Portable-$version-x64.zip"
           if (-not (Test-Path $zip)) { throw "Missing portable archive: $zip" }
+
+          $packAssets = @()
+          foreach ($key in @('content', 'ai', 'dialog', 'git')) {
+            $manifestPath = "dist/packs/$key/$key-pack-assets.json"
+            if (-not (Test-Path -LiteralPath $manifestPath)) { throw "Missing pack manifest: $manifestPath" }
+            $pack = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+            foreach ($file in $pack.files) {
+              $assetPath = Join-Path "dist/packs/$key" $file.asset
+              if (-not (Test-Path -LiteralPath $assetPath)) { throw "Missing pack asset: $assetPath" }
+              $packAssets += $assetPath
+            }
+          }
+
+          $notes = "Portable build based on Pulse $version (Program/ + Data/ layout, auto-update disabled, system/external/network drives excluded by default, startup auto-install index service). The ``.lzms`` assets are matching on-demand enhancement packs (``content``/``ai``/``dialog``/``git``) downloaded and verified automatically by Pulse."
           $exists = $true
           & gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) { $exists = $false }
           if ($exists) {
-            & gh release upload $tag $zip --clobber
+            & gh release edit $tag --title "Pulse $version Portable" --notes $notes
+            if ($LASTEXITCODE -ne 0) { throw 'GitHub Release metadata update failed' }
+            & gh release upload $tag $zip @packAssets --clobber
           } else {
-            & gh release create $tag $zip --title "Pulse $version Portable" --notes "Portable build based on Pulse $version (Program/ + Data/ layout, auto-update disabled, system/external/network drives excluded by default, startup auto-install index service)."
+            & gh release create $tag $zip @packAssets --title "Pulse $version Portable" --notes $notes
           }
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publish failed' }
+
+          $uploaded = (& gh release view $tag --json assets | ConvertFrom-Json).assets
+          foreach ($path in (@($zip) + $packAssets)) {
+            $item = Get-Item -LiteralPath $path
+            $match = @($uploaded | Where-Object { $_.name -eq $item.Name -and $_.size -eq $item.Length })
+            if ($match.Count -ne 1) { throw "Release asset missing or size mismatch after upload: $($item.Name)" }
+          }

@@ -13,6 +13,7 @@ param(
     [string]$Key = 'content',
     [ValidateSet('windows', 'win81')]
     [string]$ExpectedChannel,
+    [string]$ExpectedBaseUrl,
     [string]$HostPath,
     [string]$StageDir
 )
@@ -34,8 +35,9 @@ if ($pack.key -ne $Key) { throw "Unexpected $label key: $($pack.key)" }
 if ($ExpectedChannel -and $pack.channel -cne $ExpectedChannel) { throw "$label is for $($pack.channel), expected $ExpectedChannel" }
 if ($Key -eq 'git' -and $pack.channel -cnotin @('windows', 'win81')) { throw "Unexpected Git pack channel: $($pack.channel)" }
 if ($pack.version -ne $version) { throw "$label is version $($pack.version), expected $version" }
-if ($pack.base_url -ne "https://github.com/jimmgreen/pulse/releases/download/v$version/") {
-    throw "$label points at another release: $($pack.base_url)"
+$wantBaseUrl = if ($ExpectedBaseUrl) { $ExpectedBaseUrl } else { "https://github.com/jimmgreen/pulse/releases/download/v$version/" }
+if ($pack.base_url -ne $wantBaseUrl) {
+    throw "$label points at another release: $($pack.base_url) (expected $wantBaseUrl)"
 }
 $names = @($pack.files | ForEach-Object { $_.name } | Sort-Object)
 # The dialog pack may carry its 32-bit members, but then all of them.
