@@ -13,6 +13,56 @@
 #include <vector>
 
 namespace pulse::ffmpeg {
+namespace {
+
+std::wstring ResolveShimExecutable(const std::wstring& exe) {
+    if (exe.size() < 4 || _wcsicmp(exe.c_str() + exe.size() - 4, L".exe") != 0) return exe;
+    const std::wstring shim_path = exe.substr(0, exe.size() - 4) + L".shim";
+    const HANDLE file = CreateFileW(shim_path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return exe;
+    char buffer[8192];
+    DWORD bytes_read = 0;
+    const bool ok = ReadFile(file, buffer, sizeof(buffer) - 1, &bytes_read, nullptr) != FALSE;
+    CloseHandle(file);
+    if (!ok || bytes_read == 0) return exe;
+    buffer[bytes_read] = '\0';
+    std::string_view content(buffer, bytes_read);
+    if (content.starts_with("\xEF\xBB\xBF")) content.remove_prefix(3);
+    size_t pos = 0;
+    while (pos < content.size()) {
+        const size_t line_end = content.find_first_of("\r\n", pos);
+        const std::string_view line = content.substr(pos,
+            line_end == std::string_view::npos ? content.size() - pos : line_end - pos);
+        pos = line_end == std::string_view::npos ? content.size() : content.find_first_not_of("\r\n", line_end);
+        if (pos == std::string_view::npos) pos = content.size();
+        const size_t first = line.find_first_not_of(" \t");
+        if (first == std::string_view::npos) continue;
+        const std::string_view trimmed = line.substr(first);
+        if (trimmed.size() < 4 || _strnicmp(trimmed.data(), "path", 4) != 0) continue;
+        const size_t after_key = trimmed.find_first_not_of(" \t", 4);
+        if (after_key == std::string_view::npos || trimmed[after_key] != '=') continue;
+        const size_t val_start = trimmed.find_first_not_of(" \t", after_key + 1);
+        if (val_start == std::string_view::npos) continue;
+        const size_t val_end = trimmed.find_last_not_of(" \t");
+        if (val_end < val_start) continue;
+        std::string_view value = trimmed.substr(val_start, val_end - val_start + 1);
+        if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+            value = value.substr(1, value.size() - 2);
+        if (value.empty()) continue;
+        const int wide_len = MultiByteToWideChar(CP_UTF8, 0, value.data(),
+            static_cast<int>(value.size()), nullptr, 0);
+        if (wide_len <= 0) continue;
+        std::wstring target(static_cast<size_t>(wide_len), L'\0');
+        if (MultiByteToWideChar(CP_UTF8, 0, value.data(),
+                static_cast<int>(value.size()), target.data(), wide_len) <= 0) continue;
+        if (packs::IsRegularFile(target)) return target;
+    }
+    return exe;
+}
+
+} // namespace
 
 bool IsVideoExtension(std::wstring_view e) {
     return std::find(std::begin(kVideoExtensions), std::end(kVideoExtensions), e) != std::end(kVideoExtensions);
@@ -121,11 +171,12 @@ bool Process::Start(const std::wstring& exe, const std::wstring& arguments, cons
     // just failing; the caller already handles the exit code.
     if (const UINT mode = GetErrorMode(); (mode & SEM_FAILCRITICALERRORS) == 0)
         SetErrorMode(mode | SEM_FAILCRITICALERRORS);
-    std::wstring command = QuoteArgument(exe) + L" " + arguments;
+    const std::wstring target_exe = ResolveShimExecutable(exe);
+    std::wstring command = QuoteArgument(target_exe) + L" " + arguments;
     PROCESS_INFORMATION pi{};
     const DWORD flags = CREATE_NO_WINDOW | options.priority | CREATE_UNICODE_ENVIRONMENT;
-    const std::wstring directory = packs::DirectoryOf(exe);
-    const bool started = process::CreateJobChild(job_, exe.c_str(), command.data(), flags,
+    const std::wstring directory = packs::DirectoryOf(target_exe);
+    const bool started = process::CreateJobChild(job_, target_exe.c_str(), command.data(), flags,
         directory.empty() ? nullptr : directory.c_str(), si, {inherited, inherited_count}, pi);
     const DWORD error = GetLastError();
     cleanup();

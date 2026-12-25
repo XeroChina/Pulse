@@ -84,6 +84,36 @@ int wmain(int argc, wchar_t** argv) {
         printf("mode=%d handles before=%lu after=%lu\n", mode, before, after);
         check(after == before, "startup transaction releases all owned handles");
     }
+    {
+        const auto shim_dir = std::filesystem::absolute(L"bench_data/ffmpeg-shim-" + std::to_wstring(GetCurrentProcessId()));
+        std::filesystem::create_directories(shim_dir);
+        const auto shim_file = shim_dir / L"fake_ffmpeg.shim";
+        const auto fake_exe = shim_dir / L"fake_ffmpeg.exe";
+        const int utf8_len = WideCharToMultiByte(CP_UTF8, 0, self, -1, nullptr, 0, nullptr, nullptr);
+        std::string self_utf8(utf8_len > 1 ? static_cast<size_t>(utf8_len - 1) : 0, '\0');
+        if (utf8_len > 1) WideCharToMultiByte(CP_UTF8, 0, self, -1, self_utf8.data(), utf8_len, nullptr, nullptr);
+        {
+            std::ofstream shim_out(shim_file, std::ios::binary);
+            shim_out << "path = \"" << self_utf8 << "\"\r\n";
+        }
+        failure_mode = 0;
+        {
+            pulse::ffmpeg::Process process;
+            pulse::ffmpeg::LaunchOptions options;
+            const bool started = process.Start(fake_exe.wstring(), L"--sleep", options);
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+            const bool queried = job_copy && QueryInformationJobObject(job_copy,
+                JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr);
+            check(started && queried && limits.BasicLimitInformation.ActiveProcessLimit == 1,
+                "Scoop .shim resolves to target executable under ActiveProcessLimit = 1");
+            if (job_copy) { CloseHandle(job_copy); job_copy = nullptr; }
+        }
+        check(!child || WaitForSingleObject(child, 1000) == WAIT_OBJECT_0,
+            "shim-resolved child terminates on process destruction");
+        if (child) { CloseHandle(child); child = nullptr; }
+        std::error_code ec;
+        std::filesystem::remove_all(shim_dir, ec);
+    }
     const auto fixture = std::filesystem::absolute(L"bench_data/ffmpeg-orphan-" + std::to_wstring(GetCurrentProcessId()) + L".txt");
     std::filesystem::create_directories(fixture.parent_path());
     auto command = pulse::ffmpeg::QuoteArgument(self) + L" --orphan-parent " + pulse::ffmpeg::QuoteArgument(fixture.wstring());
